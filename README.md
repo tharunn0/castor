@@ -221,6 +221,7 @@ Internal admin endpoints, served on `METRICS_ADDR` (`:9096`) next to `/metrics` 
 | Endpoint | Description |
 |:---|:---|
 | `GET /admin/raft/status` | This node's Raft view: role, term, leader, commit/applied/log/snapshot indexes, `last_contact_ms` (`0` on the leader, `-1` if never contacted), `last_leader_change_at`, BadgerDB `lsm_bytes`/`vlog_bytes`, and the configured peers. Works on every node |
+| `GET /admin/nodes` | Data nodes from the heartbeat registry with `status`/`status_reason`, capacity, `chunk_count`, `staging_files`, `zone`, `last_heartbeat_at`, `excluded_from_placement`, plus status counts. Leader only: a follower answers `421` with `leader_id`/`leader_raft_addr`, and `503` when no leader is elected |
 
 ### `data-svc`
 | Variable | Description | Default |
@@ -228,6 +229,7 @@ Internal admin endpoints, served on `METRICS_ADDR` (`:9096`) next to `/metrics` 
 | `NODE_ID` | Storage node identifier | `data-1` |
 | `GRPC_ADDR` | Listen address for chunk upload/download gRPC | `:9101` |
 | `DATA_DIR` | Root filesystem path for staging and chunks | `/data` |
+| `ZONE` | Zone label reported in heartbeats and shown by `/admin/nodes` | `""` |
 
 ---
 

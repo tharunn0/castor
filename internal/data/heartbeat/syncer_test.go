@@ -307,3 +307,83 @@ func TestSyncer_PeriodicStartAndStop(t *testing.T) {
 		t.Errorf("heartbeats continued after Stop: before=%d, after=%d", stoppedCount, leaderSrv.heartbeatCount.Load())
 	}
 }
+
+var _ InventoryProvider = (*storage.Storage)(nil)
+
+type mockInventoryStore struct {
+	mockDiskStore
+	chunks  int64
+	staging int32
+}
+
+func (m *mockInventoryStore) ChunkCount() int64   { return m.chunks }
+func (m *mockInventoryStore) StagingFiles() int32 { return m.staging }
+
+func dialListener(lis *bufconn.Listener) DialFunc {
+	return func(ctx context.Context, target string) (*grpc.ClientConn, castorv1.MetadataServiceClient, error) {
+		conn, err := grpc.NewClient("passthrough://bufnet",
+			grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+				return lis.Dial()
+			}),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		return conn, castorv1.NewMetadataServiceClient(conn), nil
+	}
+}
+
+func TestSyncer_HeartbeatSendsInventory(t *testing.T) {
+	leaderSrv := &mockMetaServer{isLeader: true}
+	lis, cleanup := startMockServer(t, leaderSrv)
+	defer cleanup()
+
+	store := &mockInventoryStore{mockDiskStore: mockDiskStore{total: 1000, free: 500}, chunks: 4812, staging: 2}
+	cfg := config.NodeConfig{
+		NodeId:        "data-0",
+		AdvertiseAddr: "data-0:9101",
+		MetadataNodes: []string{"leader:9090"},
+		Zone:          "us-central1-a",
+	}
+	syncer := NewSyncer(cfg, store, WithDialFunc(dialListener(lis)))
+	defer func() { _ = syncer.Stop() }()
+
+	if err := syncer.SendHeartbeat(context.Background()); err != nil {
+		t.Fatalf("SendHeartbeat: %v", err)
+	}
+
+	leaderSrv.mu.Lock()
+	defer leaderSrv.mu.Unlock()
+	if len(leaderSrv.heartbeatReqs) != 1 {
+		t.Fatalf("got %d heartbeats, want 1", len(leaderSrv.heartbeatReqs))
+	}
+	req := leaderSrv.heartbeatReqs[0]
+	if req.GetChunkCount() != 4812 || req.GetStagingFiles() != 2 || req.GetZone() != "us-central1-a" {
+		t.Fatalf("heartbeat inventory = %d/%d/%q", req.GetChunkCount(), req.GetStagingFiles(), req.GetZone())
+	}
+	if req.GetTotalBytes() != 1000 || req.GetFreeBytes() != 500 {
+		t.Fatalf("heartbeat capacity = %d/%d", req.GetTotalBytes(), req.GetFreeBytes())
+	}
+}
+
+func TestSyncer_HeartbeatWithoutInventoryProvider(t *testing.T) {
+	leaderSrv := &mockMetaServer{isLeader: true}
+	lis, cleanup := startMockServer(t, leaderSrv)
+	defer cleanup()
+
+	cfg := config.NodeConfig{NodeId: "data-1", AdvertiseAddr: "data-1:9101", MetadataNodes: []string{"leader:9090"}}
+	syncer := NewSyncer(cfg, &mockDiskStore{total: 1000, free: 500}, WithDialFunc(dialListener(lis)))
+	defer func() { _ = syncer.Stop() }()
+
+	if err := syncer.SendHeartbeat(context.Background()); err != nil {
+		t.Fatalf("SendHeartbeat: %v", err)
+	}
+
+	leaderSrv.mu.Lock()
+	defer leaderSrv.mu.Unlock()
+	req := leaderSrv.heartbeatReqs[0]
+	if req.GetChunkCount() != 0 || req.GetStagingFiles() != 0 || req.GetZone() != "" {
+		t.Fatalf("heartbeat inventory = %d/%d/%q, want zero values", req.GetChunkCount(), req.GetStagingFiles(), req.GetZone())
+	}
+}

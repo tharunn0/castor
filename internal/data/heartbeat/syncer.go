@@ -27,6 +27,13 @@ type DiskStatsProvider interface {
 	GetDiskStats() (storage.DiskStats, error)
 }
 
+// InventoryProvider is optionally implemented by the store to report its
+// in-memory chunk and staging counts in heartbeats.
+type InventoryProvider interface {
+	ChunkCount() int64
+	StagingFiles() int32
+}
+
 type DialFunc func(ctx context.Context, target string) (*grpc.ClientConn, castorv1.MetadataServiceClient, error)
 
 type Option func(*Syncer)
@@ -313,6 +320,11 @@ func (s *Syncer) SendHeartbeat(ctx context.Context) error {
 		TotalBytes:  total,
 		FreeBytes:   free,
 		Timestamp:   timestamppb.Now(),
+		Zone:        s.cfg.Zone,
+	}
+	if inv, ok := s.store.(InventoryProvider); ok {
+		req.ChunkCount = inv.ChunkCount()
+		req.StagingFiles = inv.StagingFiles()
 	}
 
 	return s.executeWithLeader(ctx, func(client castorv1.MetadataServiceClient) error {

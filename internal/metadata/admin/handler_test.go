@@ -9,14 +9,18 @@ import (
 	"testing"
 	"time"
 
+	castorv1 "github.com/tharunn0/castor/api/gen/go/castor/v1"
 	"github.com/tharunn0/castor/internal/adminhttp"
 	"github.com/tharunn0/castor/internal/metadata/consensus"
+	"github.com/tharunn0/castor/internal/metadata/registry"
 	"github.com/tharunn0/castor/internal/metadata/store"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 var (
-	_ RaftStatusSource = (*consensus.RaftNode)(nil)
-	_ SizeSource       = (*store.Store)(nil)
+	_ RaftSource = (*consensus.RaftNode)(nil)
+	_ SizeSource = (*store.Store)(nil)
+	_ NodeLister = (*registry.Registry)(nil)
 )
 
 type fakeRaft struct {
@@ -25,6 +29,9 @@ type fakeRaft struct {
 }
 
 func (f fakeRaft) Status() (consensus.Status, error) { return f.status, f.err }
+func (f fakeRaft) IsLeader() bool                    { return f.status.Role == "LEADER" }
+func (f fakeRaft) LeaderID() string                  { return f.status.LeaderID }
+func (f fakeRaft) LeaderAddr() string                { return f.status.LeaderRaftAddr }
 
 type fakeSizes struct{ lsm, vlog int64 }
 
@@ -72,7 +79,7 @@ func TestRaftStatus_Shape(t *testing.T) {
 			{NodeID: "metadata-0", RaftAddr: "metadata-0.metadata:9091", Suffrage: "VOTER"},
 			{NodeID: "metadata-1", RaftAddr: "metadata-1.metadata:9091", Suffrage: "VOTER", IsLeader: true},
 		},
-	}}, fakeSizes{lsm: 2061584302, vlog: 104857600}, "")
+	}}, fakeSizes{lsm: 2061584302, vlog: 104857600}, nil, "")
 
 	rec := serve(t, h, http.MethodGet, "/admin/raft/status", "")
 	if rec.Code != http.StatusOK {
@@ -123,7 +130,7 @@ func TestRaftStatus_Shape(t *testing.T) {
 }
 
 func TestRaftStatus_NullsAndEmptyPeers(t *testing.T) {
-	h := New(fakeRaft{status: consensus.Status{NodeID: "metadata-2", Role: "CANDIDATE", LastContactMs: -1}}, fakeSizes{}, "")
+	h := New(fakeRaft{status: consensus.Status{NodeID: "metadata-2", Role: "CANDIDATE", LastContactMs: -1}}, fakeSizes{}, nil, "")
 
 	rec := serve(t, h, http.MethodGet, "/admin/raft/status", "")
 	if rec.Code != http.StatusOK {
@@ -138,7 +145,7 @@ func TestRaftStatus_NullsAndEmptyPeers(t *testing.T) {
 }
 
 func TestRaftStatus_Token(t *testing.T) {
-	h := New(fakeRaft{status: consensus.Status{NodeID: "metadata-1"}}, fakeSizes{}, "admin-secret")
+	h := New(fakeRaft{status: consensus.Status{NodeID: "metadata-1"}}, fakeSizes{}, nil, "admin-secret")
 
 	if rec := serve(t, h, http.MethodGet, "/admin/raft/status", ""); rec.Code != http.StatusUnauthorized || errorCode(t, rec) != adminhttp.CodeUnauthorized {
 		t.Fatalf("no token: status = %d, body %s", rec.Code, rec.Body.String())
@@ -152,7 +159,7 @@ func TestRaftStatus_Token(t *testing.T) {
 }
 
 func TestRaftStatus_MethodNotAllowed(t *testing.T) {
-	h := New(fakeRaft{}, fakeSizes{}, "admin-secret")
+	h := New(fakeRaft{}, fakeSizes{}, nil, "admin-secret")
 
 	rec := serve(t, h, http.MethodPost, "/admin/raft/status", "admin-secret")
 	if rec.Code != http.StatusMethodNotAllowed || errorCode(t, rec) != adminhttp.CodeMethodNotAllowed {
@@ -166,7 +173,7 @@ func TestRaftStatus_MethodNotAllowed(t *testing.T) {
 }
 
 func TestRaftStatus_ErrorIsNotLeaked(t *testing.T) {
-	h := New(fakeRaft{err: errors.New("raft is already shutdown: secret detail")}, fakeSizes{}, "")
+	h := New(fakeRaft{err: errors.New("raft is already shutdown: secret detail")}, fakeSizes{}, nil, "")
 
 	rec := serve(t, h, http.MethodGet, "/admin/raft/status", "")
 	if rec.Code != http.StatusInternalServerError || errorCode(t, rec) != adminhttp.CodeInternalError {
@@ -174,5 +181,134 @@ func TestRaftStatus_ErrorIsNotLeaked(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "secret detail") {
 		t.Fatalf("internal error leaked: %s", rec.Body.String())
+	}
+}
+
+type fakeNodes []*castorv1.NodeCapacity
+
+func (f fakeNodes) GetAllNodes() []*castorv1.NodeCapacity { return f }
+
+var leaderRaft = fakeRaft{status: consensus.Status{Role: "LEADER", LeaderID: "metadata-1", LeaderRaftAddr: "metadata-1.metadata:9091"}}
+
+func TestListNodes_Leader(t *testing.T) {
+	seen := time.Date(2026, 11, 8, 16, 0, 2, 0, time.FixedZone("IST", 5*3600+1800))
+	nodes := fakeNodes{
+		{NodeId: "data-2", GrpcAddress: "data-2:9101", Status: castorv1.NodeStatus_NODE_STATUS_OFFLINE, StatusReason: "no heartbeat for 12s", LastSeen: timestamppb.New(seen)},
+		{
+			NodeId: "data-0", GrpcAddress: "data-0:9101", Status: castorv1.NodeStatus_NODE_STATUS_HEALTHY,
+			TotalBytes: 1000, FreeBytes: 900, FreeRatio: 0.9, ChunkCount: 4812, StagingFiles: 1, Zone: "zone-a",
+			LastSeen: timestamppb.New(seen),
+		},
+		{NodeId: "data-1", GrpcAddress: "data-1:9101", Status: castorv1.NodeStatus_NODE_STATUS_DEGRADED, StatusReason: "disk 96% full (free < 5%)", LastSeen: timestamppb.New(seen)},
+	}
+	h := New(leaderRaft, fakeSizes{}, nodes, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/nodes", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+
+	var got struct {
+		Counts map[string]int   `json:"counts"`
+		Nodes  []map[string]any `json:"nodes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	wantCounts := map[string]int{"total": 3, "healthy": 1, "degraded": 1, "offline": 1}
+	for k, v := range wantCounts {
+		if got.Counts[k] != v {
+			t.Errorf("counts.%s = %d, want %d", k, got.Counts[k], v)
+		}
+	}
+
+	if len(got.Nodes) != 3 {
+		t.Fatalf("nodes = %d, want 3", len(got.Nodes))
+	}
+	for i, id := range []string{"data-0", "data-1", "data-2"} {
+		if got.Nodes[i]["node_id"] != id {
+			t.Fatalf("nodes[%d] = %v, want sorted by node_id", i, got.Nodes[i]["node_id"])
+		}
+	}
+
+	want0 := map[string]any{
+		"node_id": "data-0", "grpc_address": "data-0:9101", "status": "HEALTHY", "status_reason": "",
+		"total_bytes": float64(1000), "free_bytes": float64(900), "free_ratio": 0.9,
+		"chunk_count": float64(4812), "staging_files": float64(1), "zone": "zone-a",
+		"last_heartbeat_at": "2026-11-08T10:30:02Z", "excluded_from_placement": false,
+	}
+	if len(got.Nodes[0]) != len(want0) {
+		t.Errorf("unexpected key set: %v", got.Nodes[0])
+	}
+	for k, v := range want0 {
+		if got.Nodes[0][k] != v {
+			t.Errorf("nodes[0].%s = %#v, want %#v", k, got.Nodes[0][k], v)
+		}
+	}
+
+	if got.Nodes[1]["status"] != "DEGRADED" || got.Nodes[1]["status_reason"] != "disk 96% full (free < 5%)" || got.Nodes[1]["excluded_from_placement"] != false {
+		t.Errorf("degraded node = %v", got.Nodes[1])
+	}
+	if got.Nodes[2]["status"] != "OFFLINE" || got.Nodes[2]["status_reason"] != "no heartbeat for 12s" || got.Nodes[2]["excluded_from_placement"] != true {
+		t.Errorf("offline node = %v", got.Nodes[2])
+	}
+}
+
+func TestListNodes_LeaderWithEmptyRegistry(t *testing.T) {
+	h := New(leaderRaft, fakeSizes{}, fakeNodes{}, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/nodes", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"nodes":[]`) || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestListNodes_FollowerRedirectsToLeader(t *testing.T) {
+	follower := fakeRaft{status: consensus.Status{Role: "FOLLOWER", LeaderID: "metadata-1", LeaderRaftAddr: "metadata-1.metadata:9091"}}
+	h := New(follower, fakeSizes{}, fakeNodes{{NodeId: "stale"}}, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/nodes", "")
+	if rec.Code != http.StatusMisdirectedRequest {
+		t.Fatalf("status = %d, want 421", rec.Code)
+	}
+	var body struct {
+		Error          adminhttp.ErrorDetail `json:"error"`
+		LeaderID       string                `json:"leader_id"`
+		LeaderRaftAddr string                `json:"leader_raft_addr"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Error.Code != CodeNotLeader || body.LeaderID != "metadata-1" || body.LeaderRaftAddr != "metadata-1.metadata:9091" {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "stale") {
+		t.Fatalf("follower leaked its registry: %s", rec.Body.String())
+	}
+}
+
+func TestListNodes_NoLeader(t *testing.T) {
+	h := New(fakeRaft{status: consensus.Status{Role: "CANDIDATE"}}, fakeSizes{}, fakeNodes{}, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/nodes", "")
+	if rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != CodeNoLeader {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestListNodes_TokenAndMethod(t *testing.T) {
+	h := New(leaderRaft, fakeSizes{}, fakeNodes{}, "admin-secret")
+
+	if rec := serve(t, h, http.MethodGet, "/admin/nodes", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: status = %d", rec.Code)
+	}
+	if rec := serve(t, h, http.MethodDelete, "/admin/nodes", "admin-secret"); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE: status = %d", rec.Code)
+	}
+	if rec := serve(t, h, http.MethodGet, "/admin/nodes", "admin-secret"); rec.Code != http.StatusOK {
+		t.Fatalf("right token: status = %d", rec.Code)
 	}
 }

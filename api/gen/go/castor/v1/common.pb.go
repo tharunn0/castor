@@ -85,6 +85,10 @@ type NodeCapacity struct {
 	FreeRatio     float64                `protobuf:"fixed64,5,opt,name=free_ratio,json=freeRatio,proto3" json:"free_ratio,omitempty"`
 	Status        NodeStatus             `protobuf:"varint,6,opt,name=status,proto3,enum=castor.v1.NodeStatus" json:"status,omitempty"`
 	LastSeen      *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=last_seen,json=lastSeen,proto3" json:"last_seen,omitempty"`
+	ChunkCount    int64                  `protobuf:"varint,8,opt,name=chunk_count,json=chunkCount,proto3" json:"chunk_count,omitempty"`
+	StagingFiles  int32                  `protobuf:"varint,9,opt,name=staging_files,json=stagingFiles,proto3" json:"staging_files,omitempty"`
+	Zone          string                 `protobuf:"bytes,10,opt,name=zone,proto3" json:"zone,omitempty"`
+	StatusReason  string                 `protobuf:"bytes,11,opt,name=status_reason,json=statusReason,proto3" json:"status_reason,omitempty"` // why the node is not HEALTHY; empty when HEALTHY
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -166,6 +170,34 @@ func (x *NodeCapacity) GetLastSeen() *timestamppb.Timestamp {
 		return x.LastSeen
 	}
 	return nil
+}
+
+func (x *NodeCapacity) GetChunkCount() int64 {
+	if x != nil {
+		return x.ChunkCount
+	}
+	return 0
+}
+
+func (x *NodeCapacity) GetStagingFiles() int32 {
+	if x != nil {
+		return x.StagingFiles
+	}
+	return 0
+}
+
+func (x *NodeCapacity) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *NodeCapacity) GetStatusReason() string {
+	if x != nil {
+		return x.StatusReason
+	}
+	return ""
 }
 
 // ChunkPlacement describes a newly written chunk and its target storage nodes.
@@ -735,7 +767,7 @@ var File_castor_v1_common_proto protoreflect.FileDescriptor
 
 const file_castor_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x16castor/v1/common.proto\x12\tcastor.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x91\x02\n" +
+	"\x16castor/v1/common.proto\x12\tcastor.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x90\x03\n" +
 	"\fNodeCapacity\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12!\n" +
 	"\fgrpc_address\x18\x02 \x01(\tR\vgrpcAddress\x12\x1f\n" +
@@ -746,7 +778,13 @@ const file_castor_v1_common_proto_rawDesc = "" +
 	"\n" +
 	"free_ratio\x18\x05 \x01(\x01R\tfreeRatio\x12-\n" +
 	"\x06status\x18\x06 \x01(\x0e2\x15.castor.v1.NodeStatusR\x06status\x127\n" +
-	"\tlast_seen\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\blastSeen\"j\n" +
+	"\tlast_seen\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\blastSeen\x12\x1f\n" +
+	"\vchunk_count\x18\b \x01(\x03R\n" +
+	"chunkCount\x12#\n" +
+	"\rstaging_files\x18\t \x01(\x05R\fstagingFiles\x12\x12\n" +
+	"\x04zone\x18\n" +
+	" \x01(\tR\x04zone\x12#\n" +
+	"\rstatus_reason\x18\v \x01(\tR\fstatusReason\"j\n" +
 	"\x0eChunkPlacement\x12\x1d\n" +
 	"\n" +
 	"chunk_hash\x18\x01 \x01(\tR\tchunkHash\x12%\n" +

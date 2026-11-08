@@ -23,6 +23,10 @@ message NodeCapacity {
   double free_ratio                   = 5;
   NodeStatus status                   = 6;
   google.protobuf.Timestamp last_seen = 7;
+  int64 chunk_count                   = 8;
+  int32 staging_files                 = 9;
+  string zone                         = 10;
+  string status_reason                = 11; // why the node is not HEALTHY; empty when HEALTHY
 }
 
 // ChunkPlacement describes a newly written chunk and its target storage nodes.

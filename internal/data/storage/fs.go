@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +33,9 @@ type Storage struct {
 
 	logger  *slog.Logger
 	metrics *telemetry.DataMetrics
+
+	chunkCount   atomic.Int64
+	stagingFiles atomic.Int32
 }
 
 type Option func(*Storage)
@@ -104,11 +110,13 @@ func (s *Storage) WriteChunk(ctx context.Context, r io.Reader, hashHex string) (
 		s.logger.Error("staging file create/write error", "error", err)
 		return nil, err
 	}
+	s.stagingFiles.Add(1)
 	defer func() {
 		if err := f.Close(); err != nil {
 			s.logger.Error("staging file close error", "error", err)
 		}
 		_ = os.Remove(stagingPath)
+		s.stagingFiles.Add(-1)
 	}()
 
 	lReader := io.LimitReader(r, int64(s.MaxChunkSize)+1)
@@ -158,13 +166,16 @@ func (s *Storage) WriteChunk(ctx context.Context, r io.Reader, hashHex string) (
 
 	finalPath := chunkPath(s.chunkPath, computedHash)
 
-	err = os.Rename(stagingPath, finalPath)
+	created, err := commitChunk(stagingPath, finalPath)
 	if err != nil {
 		if s.metrics != nil && s.metrics.ChunkWritesTotal != nil {
 			s.metrics.ChunkWritesTotal.WithLabelValues("error").Inc()
 		}
 		s.logger.Error("staging file create/write error", "error", err)
 		return nil, err
+	}
+	if created {
+		s.chunkCount.Add(1)
 	}
 
 	if dir, err := os.Open(filepath.Dir(finalPath)); err == nil {
@@ -242,6 +253,7 @@ func (s *Storage) DeleteChunk(hash string) (bool, error) {
 		}
 		return false, fmt.Errorf("remove chunk: %w", err)
 	}
+	s.chunkCount.Add(-1)
 
 	if dir, err := os.Open(filepath.Dir(targetPath)); err == nil {
 		_ = dir.Sync()
@@ -318,6 +330,58 @@ func (s *Storage) ScanChunks(ctx context.Context, fn ChunkWalkFunc) error {
 
 	return nil
 }
+
+// commitChunk publishes a verified staging file at finalPath and reports
+// whether it created a new chunk. os.Link fails atomically when the chunk
+// already exists, so concurrent writes of the same chunk count it once; the
+// existing file is kept because its content is identical by hash.
+func commitChunk(stagingPath, finalPath string) (bool, error) {
+	err := os.Link(stagingPath, finalPath)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+
+	// Filesystems without hard links: rename, and count by a prior stat.
+	_, statErr := os.Stat(finalPath)
+	if err := os.Rename(stagingPath, finalPath); err != nil {
+		return false, err
+	}
+	return errors.Is(statErr, fs.ErrNotExist), nil
+}
+
+// SeedCounters sets the in-memory inventory from disk. Call it once at
+// startup before serving writes; concurrent writes would be overwritten.
+func (s *Storage) SeedCounters(ctx context.Context) error {
+	var chunks int64
+	if err := s.ScanChunks(ctx, func(string, string) error {
+		chunks++
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(s.stagingPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read staging directory: %w", err)
+	}
+	var staging int32
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), tmpSuffix) {
+			staging++
+		}
+	}
+
+	s.chunkCount.Store(chunks)
+	s.stagingFiles.Store(staging)
+	return nil
+}
+
+func (s *Storage) ChunkCount() int64 { return s.chunkCount.Load() }
+
+func (s *Storage) StagingFiles() int32 { return s.stagingFiles.Load() }
 
 func chunkPath(path, hashHex string) string {
 	if len(hashHex) < 2 {

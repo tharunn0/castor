@@ -57,6 +57,7 @@ func run() error {
 		"grpc_addr", cfg.GRPCAddr,
 		"metrics_addr", cfg.MetricsAddr,
 		"data_dir", cfg.DataDir,
+		"zone", cfg.Zone,
 	)
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
@@ -75,6 +76,18 @@ func run() error {
 	}
 
 	_ = store.UpdateCapacityMetrics(dataMetrics)
+
+	// Seeded before the gRPC server starts so no write races the initial count.
+	seedStart := time.Now()
+	if err := store.SeedCounters(ctx); err != nil {
+		logger.Warn("failed to seed chunk counters; heartbeats will under-report", "error", err)
+	} else {
+		logger.Info("chunk counters seeded",
+			"chunk_count", store.ChunkCount(),
+			"staging_files", store.StagingFiles(),
+			"duration_ms", time.Since(seedStart).Milliseconds(),
+		)
+	}
 
 	syncer := heartbeat.NewSyncer(cfg, store, heartbeat.WithLogger(logger))
 	syncer.Start(ctx)

@@ -608,7 +608,16 @@ func (s *Server) Heartbeat(ctx context.Context, req *castorv1.HeartbeatRequest) 
 	if req.GetTimestamp() != nil {
 		ts = req.GetTimestamp().AsTime()
 	}
-	if err := s.registry.Heartbeat(req.GetNodeId(), req.GetGrpcAddress(), req.GetTotalBytes(), req.GetFreeBytes(), ts); err != nil {
+	if err := s.registry.Heartbeat(registry.HeartbeatInfo{
+		NodeID:       req.GetNodeId(),
+		GRPCAddress:  req.GetGrpcAddress(),
+		TotalBytes:   req.GetTotalBytes(),
+		FreeBytes:    req.GetFreeBytes(),
+		ChunkCount:   req.GetChunkCount(),
+		StagingFiles: req.GetStagingFiles(),
+		Zone:         req.GetZone(),
+		Timestamp:    ts,
+	}); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	return &castorv1.HeartbeatResponse{Acknowledged: true}, nil

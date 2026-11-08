@@ -73,3 +73,15 @@ func TestLoad_EnvOverrides(t *testing.T) {
 		t.Errorf("expected HeartbeatInterval 5s, got %v", cfg.HeartbeatInterval)
 	}
 }
+
+func TestLoad_Zone(t *testing.T) {
+	t.Setenv("ZONE", " us-central1-a ")
+	if cfg := Load(); cfg.Zone != "us-central1-a" {
+		t.Fatalf("Zone = %q, want us-central1-a", cfg.Zone)
+	}
+
+	t.Setenv("ZONE", "")
+	if cfg := Load(); cfg.Zone != "" {
+		t.Fatalf("Zone = %q, want empty by default", cfg.Zone)
+	}
+}

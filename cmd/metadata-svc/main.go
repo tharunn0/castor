@@ -142,7 +142,7 @@ func run() error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	admin.New(raftNode, dbStore, cfg.AdminToken, admin.WithLogger(logger)).Register(metricsMux)
+	admin.New(raftNode, dbStore, nodeRegistry, cfg.AdminToken, admin.WithLogger(logger)).Register(metricsMux)
 
 	metricsServer := &http.Server{
 		Addr:    cfg.MetricsAddr,

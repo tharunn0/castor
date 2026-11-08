@@ -17,6 +17,8 @@ type NodeConfig struct {
 	MetadataNodes     []string
 	AdvertiseAddr     string
 	HeartbeatInterval time.Duration
+	// Zone is reported in heartbeats for the admin node view; empty if unset.
+	Zone string
 }
 
 func Load() NodeConfig {
@@ -58,6 +60,7 @@ func Load() NodeConfig {
 		MetadataNodes:     metadataNodes,
 		AdvertiseAddr:     advertiseAddr,
 		HeartbeatInterval: heartbeatInterval,
+		Zone:              strings.TrimSpace(os.Getenv("ZONE")),
 	}
 }
 
