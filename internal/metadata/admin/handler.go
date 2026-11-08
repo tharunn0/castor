@@ -2,20 +2,30 @@
 package admin
 
 import (
+	"context"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	castorv1 "github.com/tharunn0/castor/api/gen/go/castor/v1"
 	"github.com/tharunn0/castor/internal/adminhttp"
 	"github.com/tharunn0/castor/internal/metadata/consensus"
+	"github.com/tharunn0/castor/internal/metadata/store"
 )
 
 const (
-	CodeNotLeader = "NotLeader"
-	CodeNoLeader  = "NoLeader"
+	CodeNotLeader  = "NotLeader"
+	CodeNoLeader   = "NoLeader"
+	CodeBadRequest = "BadRequest"
+)
+
+const (
+	defaultStatsTTL       = 30 * time.Second
+	defaultTargetReplicas = 3
 )
 
 type RaftSource interface {
@@ -23,10 +33,12 @@ type RaftSource interface {
 	IsLeader() bool
 	LeaderID() string
 	LeaderAddr() string
+	AppliedIndex() uint64
 }
 
-type SizeSource interface {
+type StoreSource interface {
 	Size() (lsm, vlog int64)
+	StorageStats(ctx context.Context, targetReplicas int) (store.StorageStats, error)
 }
 
 // NodeLister is the leader's in-memory data-node registry.
@@ -36,10 +48,14 @@ type NodeLister interface {
 
 type Handler struct {
 	raft   RaftSource
-	sizes  SizeSource
+	store  StoreSource
 	nodes  NodeLister
 	token  string
 	logger *slog.Logger
+
+	targetReplicas int
+	statsTTL       time.Duration
+	statsCache     *adminhttp.Cache[statsSnapshot]
 }
 
 type Option func(*Handler)
@@ -52,23 +68,43 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
-func New(raft RaftSource, sizes SizeSource, nodes NodeLister, token string, opts ...Option) *Handler {
+func WithTargetReplicas(n int) Option {
+	return func(h *Handler) {
+		if n > 0 {
+			h.targetReplicas = n
+		}
+	}
+}
+
+func WithStatsTTL(d time.Duration) Option {
+	return func(h *Handler) {
+		if d > 0 {
+			h.statsTTL = d
+		}
+	}
+}
+
+func New(raft RaftSource, st StoreSource, nodes NodeLister, token string, opts ...Option) *Handler {
 	h := &Handler{
-		raft:   raft,
-		sizes:  sizes,
-		nodes:  nodes,
-		token:  token,
-		logger: slog.New(slog.DiscardHandler),
+		raft:           raft,
+		store:          st,
+		nodes:          nodes,
+		token:          token,
+		logger:         slog.New(slog.DiscardHandler),
+		targetReplicas: defaultTargetReplicas,
+		statsTTL:       defaultStatsTTL,
 	}
 	for _, opt := range opts {
 		opt(h)
 	}
+	h.statsCache = adminhttp.NewCache[statsSnapshot](h.statsTTL)
 	return h
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("/admin/raft/status", h.guard(h.raftStatus))
 	mux.Handle("/admin/nodes", h.guard(h.listNodes))
+	mux.Handle("/admin/stats/storage", h.guard(h.storageStats))
 }
 
 func (h *Handler) guard(fn http.HandlerFunc) http.Handler {
@@ -108,7 +144,7 @@ func (h *Handler) raftStatus(w http.ResponseWriter, r *http.Request) {
 		adminhttp.WriteError(w, http.StatusInternalServerError, adminhttp.CodeInternalError, "failed to read raft status")
 		return
 	}
-	lsm, vlog := h.sizes.Size()
+	lsm, vlog := h.store.Size()
 
 	resp := raftStatusResponse{
 		NodeID:            st.NodeID,
@@ -228,4 +264,137 @@ func (h *Handler) listNodes(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(resp.Nodes, func(a, b nodeView) int { return strings.Compare(a.NodeID, b.NodeID) })
 
 	adminhttp.WriteJSON(w, http.StatusOK, resp)
+}
+
+type statsSnapshot struct {
+	stats        store.StorageStats
+	appliedIndex uint64
+	computedAt   time.Time
+	duration     time.Duration
+}
+
+type dedupView struct {
+	BytesSaved   int64   `json:"bytes_saved"`
+	SavingsRatio float64 `json:"savings_ratio"`
+	Factor       float64 `json:"factor"`
+}
+
+type replicationView struct {
+	TargetReplicas        int   `json:"target_replicas"`
+	UnderReplicatedChunks int64 `json:"under_replicated_chunks"`
+	ZeroReplicaChunks     int64 `json:"zero_replica_chunks"`
+}
+
+type quarantineView struct {
+	Chunks           int64   `json:"chunks"`
+	Bytes            int64   `json:"bytes"`
+	OldestOrphanedAt *string `json:"oldest_orphaned_at"`
+}
+
+type multipartView struct {
+	PendingUploads int64 `json:"pending_uploads"`
+}
+
+type storageStatsResponse struct {
+	ComputedAt     string          `json:"computed_at"`
+	AppliedIndex   uint64          `json:"applied_index"`
+	Cached         bool            `json:"cached"`
+	ScanDurationMs int64           `json:"scan_duration_ms"`
+	Buckets        int64           `json:"buckets"`
+	Objects        int64           `json:"objects"`
+	DeletedObjects int64           `json:"deleted_objects"`
+	ChunkRefs      int64           `json:"chunk_refs"`
+	UniqueChunks   int64           `json:"unique_chunks"`
+	LogicalBytes   int64           `json:"logical_bytes"`
+	UniqueBytes    int64           `json:"unique_bytes"`
+	StoredBytes    int64           `json:"stored_bytes"`
+	Dedup          dedupView       `json:"dedup"`
+	Replication    replicationView `json:"replication"`
+	Quarantine     quarantineView  `json:"quarantine"`
+	Multipart      multipartView   `json:"multipart"`
+}
+
+func (h *Handler) storageStats(w http.ResponseWriter, r *http.Request) {
+	refresh := false
+	if raw := r.URL.Query().Get("refresh"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			adminhttp.WriteError(w, http.StatusBadRequest, CodeBadRequest, "refresh must be a boolean")
+			return
+		}
+		refresh = v
+	}
+
+	snap, cached, err := h.statsCache.Get(r.Context(), refresh, h.computeStats)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		h.logger.Error("admin storage stats failed", "error", err)
+		adminhttp.WriteError(w, http.StatusInternalServerError, adminhttp.CodeInternalError, "failed to compute storage stats")
+		return
+	}
+
+	st := snap.stats
+	resp := storageStatsResponse{
+		ComputedAt:     snap.computedAt.UTC().Format(time.RFC3339),
+		AppliedIndex:   snap.appliedIndex,
+		Cached:         cached,
+		ScanDurationMs: snap.duration.Milliseconds(),
+		Buckets:        st.Buckets,
+		Objects:        st.Objects,
+		DeletedObjects: st.DeletedObjects,
+		ChunkRefs:      st.ChunkRefs,
+		UniqueChunks:   st.UniqueChunks,
+		LogicalBytes:   st.LogicalBytes,
+		UniqueBytes:    st.UniqueBytes,
+		StoredBytes:    st.StoredBytes,
+		Dedup:          dedup(st.LogicalBytes, st.UniqueBytes),
+		Replication: replicationView{
+			TargetReplicas:        st.TargetReplicas,
+			UnderReplicatedChunks: st.UnderReplicatedChunks,
+			ZeroReplicaChunks:     st.ZeroReplicaChunks,
+		},
+		Quarantine: quarantineView{
+			Chunks: st.QuarantineChunks,
+			Bytes:  st.QuarantineBytes,
+		},
+		Multipart: multipartView{PendingUploads: st.PendingUploads},
+	}
+	if st.OldestOrphanedAt != nil {
+		ts := st.OldestOrphanedAt.UTC().Format(time.RFC3339)
+		resp.Quarantine.OldestOrphanedAt = &ts
+	}
+
+	adminhttp.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) computeStats(ctx context.Context) (statsSnapshot, error) {
+	applied := h.raft.AppliedIndex()
+	start := time.Now()
+	st, err := h.store.StorageStats(ctx, h.targetReplicas)
+	if err != nil {
+		return statsSnapshot{}, err
+	}
+	return statsSnapshot{
+		stats:        st,
+		appliedIndex: applied,
+		computedAt:   time.Now(),
+		duration:     time.Since(start),
+	}, nil
+}
+
+func dedup(logical, unique int64) dedupView {
+	d := dedupView{BytesSaved: logical - unique}
+	if logical > 0 {
+		d.SavingsRatio = round4(1 - float64(unique)/float64(logical))
+	}
+	if unique > 0 {
+		d.Factor = round4(float64(logical) / float64(unique))
+	}
+	return d
+}
+
+func round4(f float64) float64 {
+	return math.Round(f*1e4) / 1e4
 }

@@ -222,6 +222,7 @@ Internal admin endpoints, served on `METRICS_ADDR` (`:9096`) next to `/metrics` 
 |:---|:---|
 | `GET /admin/raft/status` | This node's Raft view: role, term, leader, commit/applied/log/snapshot indexes, `last_contact_ms` (`0` on the leader, `-1` if never contacted), `last_leader_change_at`, BadgerDB `lsm_bytes`/`vlog_bytes`, and the configured peers. Works on every node |
 | `GET /admin/nodes` | Data nodes from the heartbeat registry with `status`/`status_reason`, capacity, `chunk_count`, `staging_files`, `zone`, `last_heartbeat_at`, `excluded_from_placement`, plus status counts. Leader only: a follower answers `421` with `leader_id`/`leader_raft_addr`, and `503` when no leader is elected |
+| `GET /admin/stats/storage[?refresh=true]` | Keyspace totals from this node's BadgerDB in one read transaction: buckets, objects, tombstones, chunk refs, logical/unique/stored bytes, `dedup` (`bytes_saved`, `savings_ratio`, `factor`), under- and zero-replica chunks, quarantine, pending multipart uploads, plus `applied_index`/`computed_at`. Works on every node; cached for 30 s (`cached: true`), `refresh=true` forces a rescan. Chunks held only by pending multipart parts count as unique but not logical, so dedup reads low while uploads are in flight |
 
 ### `data-svc`
 | Variable | Description | Default |

@@ -1,11 +1,14 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,9 +21,9 @@ import (
 )
 
 var (
-	_ RaftSource = (*consensus.RaftNode)(nil)
-	_ SizeSource = (*store.Store)(nil)
-	_ NodeLister = (*registry.Registry)(nil)
+	_ RaftSource  = (*consensus.RaftNode)(nil)
+	_ StoreSource = (*store.Store)(nil)
+	_ NodeLister  = (*registry.Registry)(nil)
 )
 
 type fakeRaft struct {
@@ -32,10 +35,14 @@ func (f fakeRaft) Status() (consensus.Status, error) { return f.status, f.err }
 func (f fakeRaft) IsLeader() bool                    { return f.status.Role == "LEADER" }
 func (f fakeRaft) LeaderID() string                  { return f.status.LeaderID }
 func (f fakeRaft) LeaderAddr() string                { return f.status.LeaderRaftAddr }
+func (f fakeRaft) AppliedIndex() uint64              { return f.status.AppliedIndex }
 
 type fakeSizes struct{ lsm, vlog int64 }
 
 func (f fakeSizes) Size() (int64, int64) { return f.lsm, f.vlog }
+func (f fakeSizes) StorageStats(context.Context, int) (store.StorageStats, error) {
+	return store.StorageStats{}, nil
+}
 
 func serve(t *testing.T, h *Handler, method, path, token string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -310,5 +317,202 @@ func TestListNodes_TokenAndMethod(t *testing.T) {
 	}
 	if rec := serve(t, h, http.MethodGet, "/admin/nodes", "admin-secret"); rec.Code != http.StatusOK {
 		t.Fatalf("right token: status = %d", rec.Code)
+	}
+}
+
+type fakeStatsStore struct {
+	fakeSizes
+	stats      store.StorageStats
+	err        error
+	calls      *atomic.Int32
+	gotTargets *atomic.Int32
+}
+
+func (f fakeStatsStore) StorageStats(_ context.Context, targetReplicas int) (store.StorageStats, error) {
+	f.calls.Add(1)
+	f.gotTargets.Store(int32(targetReplicas))
+	return f.stats, f.err
+}
+
+func newFakeStatsStore(st store.StorageStats, err error) fakeStatsStore {
+	return fakeStatsStore{stats: st, err: err, calls: &atomic.Int32{}, gotTargets: &atomic.Int32{}}
+}
+
+func TestStorageStats_Shape(t *testing.T) {
+	orphaned := time.Date(2026, 11, 8, 4, 0, 0, 0, time.FixedZone("IST", 5*3600+1800))
+	fs := newFakeStatsStore(store.StorageStats{
+		Buckets: 12, Objects: 142050, DeletedObjects: 310, ChunkRefs: 450000,
+		UniqueChunks: 310000, LogicalBytes: 1843200000000, UniqueBytes: 1270000000000, StoredBytes: 3810000000000,
+		TargetReplicas: 3, UnderReplicatedChunks: 25, ZeroReplicaChunks: 1,
+		QuarantineChunks: 1250, QuarantineBytes: 5242880000, OldestOrphanedAt: &orphaned,
+		PendingUploads: 2,
+	}, nil)
+	raft := fakeRaft{status: consensus.Status{Role: "FOLLOWER", AppliedIndex: 1284551}}
+	h := New(raft, fs, nil, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/stats/storage", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got := fs.gotTargets.Load(); got != 3 {
+		t.Fatalf("targetReplicas = %d, want default 3", got)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := map[string]any{
+		"applied_index": float64(1284551), "cached": false,
+		"buckets": float64(12), "objects": float64(142050), "deleted_objects": float64(310),
+		"chunk_refs": float64(450000), "unique_chunks": float64(310000),
+		"logical_bytes": float64(1843200000000), "unique_bytes": float64(1270000000000), "stored_bytes": float64(3810000000000),
+		"dedup":       map[string]any{"bytes_saved": float64(573200000000), "savings_ratio": 0.311, "factor": 1.4513},
+		"replication": map[string]any{"target_replicas": float64(3), "under_replicated_chunks": float64(25), "zero_replica_chunks": float64(1)},
+		"quarantine":  map[string]any{"chunks": float64(1250), "bytes": float64(5242880000), "oldest_orphaned_at": "2026-11-07T22:30:00Z"},
+		"multipart":   map[string]any{"pending_uploads": float64(2)},
+	}
+	for k, v := range want {
+		if !reflect.DeepEqual(got[k], v) {
+			t.Errorf("%s = %#v, want %#v", k, got[k], v)
+		}
+	}
+	// Remaining keys: computed_at and scan_duration_ms.
+	if len(got) != len(want)+2 {
+		t.Errorf("unexpected key set: %v", got)
+	}
+	if _, err := time.Parse(time.RFC3339, got["computed_at"].(string)); err != nil || !strings.HasSuffix(got["computed_at"].(string), "Z") {
+		t.Errorf("computed_at = %v, want RFC 3339 UTC", got["computed_at"])
+	}
+	if d, ok := got["scan_duration_ms"].(float64); !ok || d < 0 {
+		t.Errorf("scan_duration_ms = %v", got["scan_duration_ms"])
+	}
+}
+
+func TestStorageStats_EmptyStoreNoDivideByZero(t *testing.T) {
+	h := New(leaderRaft, newFakeStatsStore(store.StorageStats{TargetReplicas: 3}, nil), nil, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/stats/storage", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, frag := range []string{`"dedup":{"bytes_saved":0,"savings_ratio":0,"factor":0}`, `"oldest_orphaned_at":null`} {
+		if !strings.Contains(body, frag) {
+			t.Errorf("body missing %s: %s", frag, body)
+		}
+	}
+}
+
+func TestStorageStats_CachedAndRefresh(t *testing.T) {
+	fs := newFakeStatsStore(store.StorageStats{Objects: 1}, nil)
+	h := New(leaderRaft, fs, nil, "", WithTargetReplicas(2))
+
+	cachedFlag := func(path string) bool {
+		t.Helper()
+		rec := serve(t, h, http.MethodGet, path, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, rec.Code)
+		}
+		var body struct {
+			Cached bool `json:"cached"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		return body.Cached
+	}
+
+	if cachedFlag("/admin/stats/storage") {
+		t.Fatal("first call reported cached")
+	}
+	if !cachedFlag("/admin/stats/storage") {
+		t.Fatal("second call within TTL not cached")
+	}
+	if cachedFlag("/admin/stats/storage?refresh=true") {
+		t.Fatal("refresh=true reported cached")
+	}
+	if !cachedFlag("/admin/stats/storage?refresh=false") {
+		t.Fatal("refresh=false should use the cache")
+	}
+	if got := fs.calls.Load(); got != 2 {
+		t.Fatalf("scans = %d, want 2", got)
+	}
+	if got := fs.gotTargets.Load(); got != 2 {
+		t.Fatalf("targetReplicas = %d, want 2 from WithTargetReplicas", got)
+	}
+}
+
+func TestStorageStats_TTLExpiry(t *testing.T) {
+	fs := newFakeStatsStore(store.StorageStats{}, nil)
+	h := New(leaderRaft, fs, nil, "", WithStatsTTL(20*time.Millisecond))
+
+	serve(t, h, http.MethodGet, "/admin/stats/storage", "")
+	time.Sleep(30 * time.Millisecond)
+	serve(t, h, http.MethodGet, "/admin/stats/storage", "")
+	if got := fs.calls.Load(); got != 2 {
+		t.Fatalf("scans = %d, want 2 after TTL expiry", got)
+	}
+}
+
+func TestStorageStats_BadRefresh(t *testing.T) {
+	fs := newFakeStatsStore(store.StorageStats{}, nil)
+	h := New(leaderRaft, fs, nil, "")
+
+	rec := serve(t, h, http.MethodGet, "/admin/stats/storage?refresh=yes", "")
+	if rec.Code != http.StatusBadRequest || errorCode(t, rec) != CodeBadRequest {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if fs.calls.Load() != 0 {
+		t.Fatal("bad request still scanned")
+	}
+}
+
+func TestStorageStats_ErrorNotLeakedOrCached(t *testing.T) {
+	fs := newFakeStatsStore(store.StorageStats{}, errors.New("badger: secret detail"))
+	h := New(leaderRaft, fs, nil, "")
+
+	for range 2 {
+		rec := serve(t, h, http.MethodGet, "/admin/stats/storage", "")
+		if rec.Code != http.StatusInternalServerError || errorCode(t, rec) != adminhttp.CodeInternalError {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret detail") {
+			t.Fatalf("internal error leaked: %s", rec.Body.String())
+		}
+	}
+	if got := fs.calls.Load(); got != 2 {
+		t.Fatalf("scans = %d, want 2 (errors are not cached)", got)
+	}
+}
+
+func TestStorageStats_TokenAndMethod(t *testing.T) {
+	h := New(leaderRaft, newFakeStatsStore(store.StorageStats{}, nil), nil, "admin-secret")
+
+	if rec := serve(t, h, http.MethodGet, "/admin/stats/storage", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: status = %d", rec.Code)
+	}
+	if rec := serve(t, h, http.MethodPost, "/admin/stats/storage", "admin-secret"); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: status = %d", rec.Code)
+	}
+	if rec := serve(t, h, http.MethodGet, "/admin/stats/storage", "admin-secret"); rec.Code != http.StatusOK {
+		t.Fatalf("right token: status = %d", rec.Code)
+	}
+}
+
+func TestDedup(t *testing.T) {
+	tests := []struct {
+		logical, unique int64
+		want            dedupView
+	}{
+		{0, 0, dedupView{}},
+		{100, 100, dedupView{BytesSaved: 0, SavingsRatio: 0, Factor: 1}},
+		{200, 100, dedupView{BytesSaved: 100, SavingsRatio: 0.5, Factor: 2}},
+		// Pending multipart parts: unique without logical.
+		{0, 50, dedupView{BytesSaved: -50, SavingsRatio: 0, Factor: 0}},
+		{100, 150, dedupView{BytesSaved: -50, SavingsRatio: -0.5, Factor: 0.6667}},
+	}
+	for _, tt := range tests {
+		if got := dedup(tt.logical, tt.unique); got != tt.want {
+			t.Errorf("dedup(%d, %d) = %+v, want %+v", tt.logical, tt.unique, got, tt.want)
+		}
 	}
 }

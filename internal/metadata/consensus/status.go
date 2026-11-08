@@ -80,6 +80,14 @@ func (r *RaftNode) Status() (Status, error) {
 	return st, nil
 }
 
+// AppliedIndex is the last log index applied to the local FSM.
+func (r *RaftNode) AppliedIndex() uint64 {
+	if r.raft == nil {
+		return 0
+	}
+	return r.raft.AppliedIndex()
+}
+
 func lastContactMs(state raft.RaftState, last time.Time) int64 {
 	if state == raft.Leader {
 		return 0

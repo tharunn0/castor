@@ -47,6 +47,9 @@ func TestRaftNode_Status_SingleNodeLeader(t *testing.T) {
 	if st.LastContactMs != 0 {
 		t.Fatalf("LastContactMs = %d, want 0 on leader", st.LastContactMs)
 	}
+	if got := node.AppliedIndex(); got < st.AppliedIndex {
+		t.Fatalf("AppliedIndex() = %d, want >= %d", got, st.AppliedIndex)
+	}
 	if st.LastLeaderChangeAt == nil {
 		t.Fatal("LastLeaderChangeAt = nil, want the initial election")
 	}
