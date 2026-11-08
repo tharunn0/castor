@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -68,6 +69,9 @@ type RaftNode struct {
 	obsMu     sync.RWMutex
 	nextObsID uint64
 	observers map[uint64]LeadershipObserver
+
+	leaderObserver   *raft.Observer
+	lastLeaderChange atomic.Pointer[time.Time]
 
 	cfg     config.Config
 	logger  *slog.Logger
@@ -188,23 +192,33 @@ func NewRaftNode(cfg config.Config, fsm *FSM, opts ...RaftOption) (*RaftNode, er
 		return nil, err
 	}
 
+	// Registered right after NewRaft so the first election is captured; the
+	// buffer holds events until the watcher goroutine starts.
+	leaderObsCh := make(chan raft.Observation, 16)
+	leaderObserver := raft.NewObserver(leaderObsCh, false, func(o *raft.Observation) bool {
+		_, ok := o.Data.(raft.LeaderObservation)
+		return ok
+	})
+	raftInstance.RegisterObserver(leaderObserver)
+
 	defaultMetrics := telemetry.NewMetadataMetrics(cfg.NodeID, &telemetryPkg.Metrics{
 		Registry: prometheus.NewRegistry(),
 	})
 
 	node := &RaftNode{
-		raft:          raftInstance,
-		transport:     transport,
-		logStore:      boltStore,
-		stableStore:   boltStore,
-		snapshotStore: snapshotStore,
-		fsm:           fsm,
-		cfg:           cfg,
-		logger:        slog.New(slog.DiscardHandler),
-		tracer:        otel.GetTracerProvider().Tracer("metadata-svc"),
-		metrics:       defaultMetrics,
-		stopCh:        make(chan struct{}),
-		observers:     make(map[uint64]LeadershipObserver),
+		raft:           raftInstance,
+		transport:      transport,
+		logStore:       boltStore,
+		stableStore:    boltStore,
+		snapshotStore:  snapshotStore,
+		fsm:            fsm,
+		cfg:            cfg,
+		logger:         slog.New(slog.DiscardHandler),
+		tracer:         otel.GetTracerProvider().Tracer("metadata-svc"),
+		metrics:        defaultMetrics,
+		stopCh:         make(chan struct{}),
+		observers:      make(map[uint64]LeadershipObserver),
+		leaderObserver: leaderObserver,
 	}
 
 	for _, opt := range opts {
@@ -213,14 +227,17 @@ func NewRaftNode(cfg config.Config, fsm *FSM, opts ...RaftOption) (*RaftNode, er
 
 	node.metrics.IsLeader.Set(0)
 
-	node.wg.Add(1)
-	go node.monitorLeadership()
+	node.wg.Go(
+		node.monitorLeadership,
+	)
+	node.wg.Go(func() {
+		node.watchLeaderChanges(leaderObsCh)
+	})
 
 	return node, nil
 }
 
 func (r *RaftNode) monitorLeadership() {
-	defer r.wg.Done()
 	leaderCh := r.raft.LeaderCh()
 	for {
 		select {
@@ -476,6 +493,9 @@ func (r *RaftNode) Shutdown() error {
 
 	var errs []error
 	if r.raft != nil {
+		if r.leaderObserver != nil {
+			r.raft.DeregisterObserver(r.leaderObserver)
+		}
 		future := r.raft.Shutdown()
 		if err := future.Error(); err != nil {
 			errs = append(errs, err)

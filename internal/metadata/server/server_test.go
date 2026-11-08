@@ -1176,3 +1176,33 @@ func TestServer_ChunkRepairLeaderEnforcement(t *testing.T) {
 		t.Fatalf("expected leader address in error, got: %v", err)
 	}
 }
+
+func TestServer_HeartbeatForwardsInventoryFields(t *testing.T) {
+	client, _, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	if _, err := client.Heartbeat(ctx, &castorv1.HeartbeatRequest{
+		NodeId:       "data-node-1",
+		GrpcAddress:  "10.0.0.1:9101",
+		TotalBytes:   200000,
+		FreeBytes:    150000,
+		ChunkCount:   37,
+		StagingFiles: 2,
+		Zone:         "zone-a",
+	}); err != nil {
+		t.Fatalf("Heartbeat failed: %v", err)
+	}
+
+	nodesRes, err := client.GetActiveNodes(ctx, &castorv1.GetActiveNodesRequest{})
+	if err != nil {
+		t.Fatalf("GetActiveNodes failed: %v", err)
+	}
+	if len(nodesRes.GetNodes()) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(nodesRes.GetNodes()))
+	}
+	n := nodesRes.GetNodes()[0]
+	if n.GetChunkCount() != 37 || n.GetStagingFiles() != 2 || n.GetZone() != "zone-a" {
+		t.Fatalf("inventory = %d/%d/%q, want 37/2/zone-a", n.GetChunkCount(), n.GetStagingFiles(), n.GetZone())
+	}
+}

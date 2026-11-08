@@ -17,6 +17,7 @@ services:
       - RAFT_BOOTSTRAP=true
       - RAFT_PEERS=${RAFT_PEERS:-metadata-1=metadata-1:9091,metadata-2=metadata-2:9091,metadata-3=metadata-3:9091}
       - RAFT_LOG_OUTPUT=discard
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -50,6 +51,7 @@ services:
       - RAFT_BOOTSTRAP=false
       - RAFT_PEERS=${RAFT_PEERS:-metadata-1=metadata-1:9091,metadata-2=metadata-2:9091,metadata-3=metadata-3:9091}
       - RAFT_LOG_OUTPUT=discard
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -83,6 +85,7 @@ services:
       - RAFT_BOOTSTRAP=false
       - RAFT_PEERS=${RAFT_PEERS:-metadata-1=metadata-1:9091,metadata-2=metadata-2:9091,metadata-3=metadata-3:9091}
       - RAFT_LOG_OUTPUT=discard
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -115,6 +118,7 @@ services:
       - METADATA_NODES=${METADATA_NODES:-metadata-1:9090,metadata-2:9090,metadata-3:9090}
       - METRICS_ADDR=${DATA_1_METRICS_ADDR:-:9104}
       - DATA_DIR=${DATA_1_DATA_DIR:-/data}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -146,6 +150,7 @@ services:
       - METADATA_NODES=${METADATA_NODES:-metadata-1:9090,metadata-2:9090,metadata-3:9090}
       - METRICS_ADDR=${DATA_2_METRICS_ADDR:-:9104}
       - DATA_DIR=${DATA_2_DATA_DIR:-/data}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -177,6 +182,7 @@ services:
       - METADATA_NODES=${METADATA_NODES:-metadata-1:9090,metadata-2:9090,metadata-3:9090}
       - METRICS_ADDR=${DATA_3_METRICS_ADDR:-:9104}
       - DATA_DIR=${DATA_3_DATA_DIR:-/data}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}

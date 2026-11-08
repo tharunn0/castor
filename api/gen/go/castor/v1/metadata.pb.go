@@ -1605,6 +1605,9 @@ type HeartbeatRequest struct {
 	TotalBytes    int64                  `protobuf:"varint,3,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
 	FreeBytes     int64                  `protobuf:"varint,4,opt,name=free_bytes,json=freeBytes,proto3" json:"free_bytes,omitempty"`
 	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	ChunkCount    int64                  `protobuf:"varint,6,opt,name=chunk_count,json=chunkCount,proto3" json:"chunk_count,omitempty"`
+	StagingFiles  int32                  `protobuf:"varint,7,opt,name=staging_files,json=stagingFiles,proto3" json:"staging_files,omitempty"`
+	Zone          string                 `protobuf:"bytes,8,opt,name=zone,proto3" json:"zone,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1672,6 +1675,27 @@ func (x *HeartbeatRequest) GetTimestamp() *timestamppb.Timestamp {
 		return x.Timestamp
 	}
 	return nil
+}
+
+func (x *HeartbeatRequest) GetChunkCount() int64 {
+	if x != nil {
+		return x.ChunkCount
+	}
+	return 0
+}
+
+func (x *HeartbeatRequest) GetStagingFiles() int32 {
+	if x != nil {
+		return x.StagingFiles
+	}
+	return 0
+}
+
+func (x *HeartbeatRequest) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
 }
 
 type HeartbeatResponse struct {
@@ -2207,7 +2231,7 @@ const file_castor_v1_metadata_proto_rawDesc = "" +
 	"\x14RegisterNodeResponse\x12\x1e\n" +
 	"\n" +
 	"registered\x18\x01 \x01(\bR\n" +
-	"registered\"\xc8\x01\n" +
+	"registered\"\xa2\x02\n" +
 	"\x10HeartbeatRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12!\n" +
 	"\fgrpc_address\x18\x02 \x01(\tR\vgrpcAddress\x12\x1f\n" +
@@ -2215,7 +2239,11 @@ const file_castor_v1_metadata_proto_rawDesc = "" +
 	"totalBytes\x12\x1d\n" +
 	"\n" +
 	"free_bytes\x18\x04 \x01(\x03R\tfreeBytes\x128\n" +
-	"\ttimestamp\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\"7\n" +
+	"\ttimestamp\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x1f\n" +
+	"\vchunk_count\x18\x06 \x01(\x03R\n" +
+	"chunkCount\x12#\n" +
+	"\rstaging_files\x18\a \x01(\x05R\fstagingFiles\x12\x12\n" +
+	"\x04zone\x18\b \x01(\tR\x04zone\"7\n" +
 	"\x11HeartbeatResponse\x12\"\n" +
 	"\facknowledged\x18\x01 \x01(\bR\facknowledged\"\x17\n" +
 	"\x15GetActiveNodesRequest\"G\n" +

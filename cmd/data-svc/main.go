@@ -12,6 +12,7 @@ import (
 	"time"
 
 	castorv1 "github.com/tharunn0/castor/api/gen/go/castor/v1"
+	"github.com/tharunn0/castor/internal/data/admin"
 	"github.com/tharunn0/castor/internal/data/config"
 	"github.com/tharunn0/castor/internal/data/heartbeat"
 	"github.com/tharunn0/castor/internal/data/server"
@@ -47,6 +48,10 @@ func run() error {
 
 	logger := tel.Logger
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", "error", err)
+		return err
+	}
 
 	dataMetrics := datatelemetry.NewDataMetrics(cfg.NodeId, tel.Metrics)
 
@@ -57,6 +62,8 @@ func run() error {
 		"grpc_addr", cfg.GRPCAddr,
 		"metrics_addr", cfg.MetricsAddr,
 		"data_dir", cfg.DataDir,
+		"zone", cfg.Zone,
+		"admin_token_set", cfg.AdminToken != "",
 	)
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
@@ -75,6 +82,18 @@ func run() error {
 	}
 
 	_ = store.UpdateCapacityMetrics(dataMetrics)
+
+	// Seeded before the gRPC server starts so no write races the initial count.
+	seedStart := time.Now()
+	if err := store.SeedCounters(ctx); err != nil {
+		logger.Warn("failed to seed chunk counters; heartbeats will under-report", "error", err)
+	} else {
+		logger.Info("chunk counters seeded",
+			"chunk_count", store.ChunkCount(),
+			"staging_files", store.StagingFiles(),
+			"duration_ms", time.Since(seedStart).Milliseconds(),
+		)
+	}
 
 	syncer := heartbeat.NewSyncer(cfg, store, heartbeat.WithLogger(logger))
 	syncer.Start(ctx)
@@ -98,6 +117,9 @@ func run() error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	admin.New(store, admin.NodeInfo{NodeID: cfg.NodeId, AdvertiseAddr: cfg.AdvertiseAddr}, cfg.AdminToken,
+		admin.WithLogger(logger),
+	).Register(metricsMux)
 
 	metricsServer := &http.Server{
 		Addr:    cfg.MetricsAddr,

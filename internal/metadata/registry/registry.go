@@ -2,6 +2,8 @@ package registry
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -14,12 +16,30 @@ var (
 	ErrGRPCAddressRequired = errors.New("grpc_address is required")
 )
 
+// degradedFreeRatio is the free-space ratio below which a node is DEGRADED.
+const degradedFreeRatio = 0.05
+
 type nodeEntry struct {
-	nodeID      string
-	grpcAddress string
-	totalBytes  int64
-	freeBytes   int64
-	lastSeen    time.Time
+	nodeID       string
+	grpcAddress  string
+	totalBytes   int64
+	freeBytes    int64
+	chunkCount   int64
+	stagingFiles int32
+	zone         string
+	lastSeen     time.Time
+}
+
+// HeartbeatInfo is one data-node heartbeat. A zero Timestamp means "now".
+type HeartbeatInfo struct {
+	NodeID       string
+	GRPCAddress  string
+	TotalBytes   int64
+	FreeBytes    int64
+	ChunkCount   int64
+	StagingFiles int32
+	Zone         string
+	Timestamp    time.Time
 }
 
 // Registry manages in-memory telemetry for active data-svc storage nodes.
@@ -78,36 +98,39 @@ func (r *Registry) Register(nodeID, grpcAddress string, totalBytes, freeBytes in
 	return nil
 }
 
-func (r *Registry) Heartbeat(nodeID, grpcAddress string, totalBytes, freeBytes int64, t time.Time) error {
-	if nodeID == "" {
+func (r *Registry) Heartbeat(hb HeartbeatInfo) error {
+	if hb.NodeID == "" {
 		return ErrNodeIDRequired
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entry, exists := r.nodes[nodeID]
+	entry, exists := r.nodes[hb.NodeID]
 	if !exists {
-		if grpcAddress == "" {
+		if hb.GRPCAddress == "" {
 			return ErrGRPCAddressRequired
 		}
 		entry = &nodeEntry{
-			nodeID:      nodeID,
-			grpcAddress: grpcAddress,
+			nodeID:      hb.NodeID,
+			grpcAddress: hb.GRPCAddress,
 		}
-		r.nodes[nodeID] = entry
+		r.nodes[hb.NodeID] = entry
 	}
 
-	if grpcAddress != "" {
-		entry.grpcAddress = grpcAddress
+	if hb.GRPCAddress != "" {
+		entry.grpcAddress = hb.GRPCAddress
 	}
-	entry.totalBytes = totalBytes
-	entry.freeBytes = freeBytes
+	entry.totalBytes = hb.TotalBytes
+	entry.freeBytes = hb.FreeBytes
+	entry.chunkCount = hb.ChunkCount
+	entry.stagingFiles = hb.StagingFiles
+	entry.zone = hb.Zone
 
-	if t.IsZero() {
+	if hb.Timestamp.IsZero() {
 		entry.lastSeen = r.nowFunc()
 	} else {
-		entry.lastSeen = t
+		entry.lastSeen = hb.Timestamp
 	}
 
 	return nil
@@ -120,20 +143,28 @@ func (r *Registry) toNodeCapacity(entry *nodeEntry, now time.Time) *castorv1.Nod
 	}
 
 	status := castorv1.NodeStatus_NODE_STATUS_HEALTHY
-	if now.Sub(entry.lastSeen) > r.offlineTimeout {
+	var reason string
+	if since := now.Sub(entry.lastSeen); since > r.offlineTimeout {
 		status = castorv1.NodeStatus_NODE_STATUS_OFFLINE
-	} else if freeRatio < 0.05 {
+		reason = fmt.Sprintf("no heartbeat for %s", since.Truncate(time.Second))
+	} else if freeRatio < degradedFreeRatio {
 		status = castorv1.NodeStatus_NODE_STATUS_DEGRADED
+		usedPct := math.Floor((1 - freeRatio) * 100)
+		reason = fmt.Sprintf("disk %.0f%% full (free < %.0f%%)", usedPct, degradedFreeRatio*100)
 	}
 
 	return &castorv1.NodeCapacity{
-		NodeId:      entry.nodeID,
-		GrpcAddress: entry.grpcAddress,
-		TotalBytes:  entry.totalBytes,
-		FreeBytes:   entry.freeBytes,
-		FreeRatio:   freeRatio,
-		Status:      status,
-		LastSeen:    timestamppb.New(entry.lastSeen),
+		NodeId:       entry.nodeID,
+		GrpcAddress:  entry.grpcAddress,
+		TotalBytes:   entry.totalBytes,
+		FreeBytes:    entry.freeBytes,
+		FreeRatio:    freeRatio,
+		Status:       status,
+		LastSeen:     timestamppb.New(entry.lastSeen),
+		ChunkCount:   entry.chunkCount,
+		StagingFiles: entry.stagingFiles,
+		Zone:         entry.zone,
+		StatusReason: reason,
 	}
 }
 

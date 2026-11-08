@@ -1,12 +1,16 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
+	"github.com/tharunn0/castor/internal/telemetry"
 )
+
+var ErrAdminTokenRequired = errors.New("ADMIN_TOKEN is required in prod and staging")
 
 type NodeConfig struct {
 	NodeId            string
@@ -17,6 +21,11 @@ type NodeConfig struct {
 	MetadataNodes     []string
 	AdvertiseAddr     string
 	HeartbeatInterval time.Duration
+	// Zone is reported in heartbeats for the admin node view; empty if unset.
+	Zone string
+	// AdminToken guards /admin/*; empty leaves the endpoints open (dev only).
+	AdminToken string
+	Env        string
 }
 
 func Load() NodeConfig {
@@ -58,7 +67,20 @@ func Load() NodeConfig {
 		MetadataNodes:     metadataNodes,
 		AdvertiseAddr:     advertiseAddr,
 		HeartbeatInterval: heartbeatInterval,
+		Zone:              strings.TrimSpace(os.Getenv("ZONE")),
+		AdminToken:        os.Getenv("ADMIN_TOKEN"),
+		Env:               telemetry.GetEnv(),
 	}
+}
+
+func (c NodeConfig) Validate() error {
+	if c.Env != telemetry.EnvProd && c.Env != telemetry.EnvStage {
+		return nil
+	}
+	if c.AdminToken == "" {
+		return ErrAdminTokenRequired
+	}
+	return nil
 }
 
 func getEnv(env, def string) string {

@@ -77,21 +77,20 @@
 
 *No new features; deploy and verify only.*
 
-- [ ] **Cluster:** Kubernetes across 3 zones
-- [ ] **Manifests:**
-  - `gateway-svc`: Deployment + HPA, LoadBalancer on `:9000`/`:9001`
-  - `castor-admin`: Nginx Deployment, Ingress (`/*` to UI, `/api/*` to `:9001`)
-  - `auth-svc`: Deployment (managed Postgres or PVC)
-  - `metadata-svc`: StatefulSet ×3, headless Service, SSD PVCs, zone `topologySpreadConstraints`
-  - `data-svc`: StatefulSet ×3+, PVCs
-  - ConfigMaps, Secrets, `/healthz` probes
+- [ ] **Cluster:** GKE Standard, zonal, storage pool 3 × n2d-standard-2 + local SSD, general pool 1 × n2d-standard-4, loadgen VM (12 vCPU quota), one zone, Dataplane V2 (staging, `APP_ENV=staging`)
+- [ ] **Manifests** (kustomize: `deploy/k8s/base` + `overlays/gke-staging`):
+  - `gateway-svc`: Deployment ×2, TLS terminated in the pod, L4 LoadBalancer `:443` → `:9000` (`:9001` stays internal)
+  - `auth-svc`: Deployment, GCE Ingress (`/api/v1/*` only) with a Google-managed certificate; in-cluster Postgres StatefulSet on a persistent disk
+  - `metadata-svc`: StatefulSet ×3, headless Service, local-SSD PVs (local static provisioner), `RAFT_ADVERTISE_ADDR` per pod
+  - `data-svc`: StatefulSet ×3, headless Service, local-SSD PVs
+  - ConfigMaps, Secrets, `/healthz` probes, PDBs, NetworkPolicy
 - [ ] **Chaos:**
   - **Node loss:** kill `data-svc` mid-write; W=2 holds, healer restores R=3
-  - **Leader crash:** kill metadata leader; re-election <500ms, no data loss
-  - **Bit-rot:** corrupt a chunk; mismatch detected, replica serves, repair runs
-- [ ] **External check:** benchmark public S3 via AWS CLI; verify dashboard access
+  - **Leader crash:** kill metadata leader; re-election <500ms, gateway rides it out (503 `SlowDown` only past `METADATA_LEADER_WAIT`), no data loss
+  - **Bit-rot:** corrupt a chunk; mismatch detected, replica serves (read-repair rewrite still open)
+- [ ] **External check:** benchmark public S3 via AWS CLI; register a user and create keys via the auth API
 
-**M4:** Castor on Kubernetes, reachable via S3 and admin dashboard, chaos-tested.
+**M4:** Castor on Kubernetes, reachable via S3 and the auth API, chaos-tested.
 
 ---
 

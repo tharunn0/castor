@@ -214,6 +214,15 @@ With `APP_ENV=prod` or `staging`, auth-svc refuses to start without `AUTH_INTERN
 | `RAFT_PEERS` | Comma-separated map of Raft peers (`id=host:port`) | `""` |
 | `RAFT_BOOTSTRAP` | Initial cluster bootstrap trigger | `false` |
 | `DATA_DIR` | Local disk root for Raft WAL and BadgerDB | `/data` |
+| `ADMIN_TOKEN` | Token required in the `X-Castor-Admin-Token` header for `/admin/*`; empty leaves them open. Required when `APP_ENV` is `prod` or `staging` | `""` |
+
+Internal admin endpoints, served on `METRICS_ADDR` (`:9096`) next to `/metrics` and `/healthz`:
+
+| Endpoint | Description |
+|:---|:---|
+| `GET /admin/raft/status` | This node's Raft view: role, term, leader, commit/applied/log/snapshot indexes, `last_contact_ms` (`0` on the leader, `-1` if never contacted), `last_leader_change_at`, BadgerDB `lsm_bytes`/`vlog_bytes`, and the configured peers. Works on every node |
+| `GET /admin/nodes` | Data nodes from the heartbeat registry with `status`/`status_reason`, capacity, `chunk_count`, `staging_files`, `zone`, `last_heartbeat_at`, `excluded_from_placement`, plus status counts. Leader only: a follower answers `421` with `leader_id`/`leader_raft_addr`, and `503` when no leader is elected |
+| `GET /admin/stats/storage[?refresh=true]` | Keyspace totals from this node's BadgerDB in one read transaction: buckets, objects, tombstones, chunk refs, logical/unique/stored bytes, `dedup` (`bytes_saved`, `savings_ratio`, `factor`), under- and zero-replica chunks, quarantine, pending multipart uploads, plus `applied_index`/`computed_at`. Works on every node; cached for 30 s (`cached: true`), `refresh=true` forces a rescan. Chunks held only by pending multipart parts count as unique but not logical, so dedup reads low while uploads are in flight |
 
 ### `data-svc`
 | Variable | Description | Default |
@@ -221,6 +230,14 @@ With `APP_ENV=prod` or `staging`, auth-svc refuses to start without `AUTH_INTERN
 | `NODE_ID` | Storage node identifier | `data-1` |
 | `GRPC_ADDR` | Listen address for chunk upload/download gRPC | `:9101` |
 | `DATA_DIR` | Root filesystem path for staging and chunks | `/data` |
+| `ZONE` | Zone label reported in heartbeats and shown by `/admin/nodes` | `""` |
+| `ADMIN_TOKEN` | Token required in the `X-Castor-Admin-Token` header for `/admin/*`; empty leaves them open. Required when `APP_ENV` is `prod` or `staging` | `""` |
+
+Internal admin endpoint, served on `METRICS_ADDR` (`:9104`) next to `/metrics` and `/healthz`:
+
+| Endpoint | Description |
+|:---|:---|
+| `GET /admin/node/storage[?refresh=true]` | This node's disk: `filesystem` (type, bytes, inodes), `inventory` from a walk of the chunk tree and `staging/` (chunk count/bytes, staging files, `stale_*` for staging files older than 1 h; nothing is deleted), and `counters`, the in-memory values sent in heartbeats, captured with the walk so any drift is visible. Cached for 30 s, `refresh=true` forces a rescan |
 
 ---
 

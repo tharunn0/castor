@@ -1,9 +1,12 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/tharunn0/castor/internal/telemetry"
 )
 
 func TestLoad_Defaults(t *testing.T) {
@@ -71,5 +74,54 @@ func TestLoad_EnvOverrides(t *testing.T) {
 	}
 	if cfg.HeartbeatInterval != 5*time.Second {
 		t.Errorf("expected HeartbeatInterval 5s, got %v", cfg.HeartbeatInterval)
+	}
+}
+
+func TestLoad_Zone(t *testing.T) {
+	t.Setenv("ZONE", " us-central1-a ")
+	if cfg := Load(); cfg.Zone != "us-central1-a" {
+		t.Fatalf("Zone = %q, want us-central1-a", cfg.Zone)
+	}
+
+	t.Setenv("ZONE", "")
+	if cfg := Load(); cfg.Zone != "" {
+		t.Fatalf("Zone = %q, want empty by default", cfg.Zone)
+	}
+}
+
+func TestLoad_AdminTokenAndEnv(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "admin-secret")
+	t.Setenv("APP_ENV", "production")
+
+	cfg := Load()
+	if cfg.AdminToken != "admin-secret" {
+		t.Fatalf("AdminToken = %q", cfg.AdminToken)
+	}
+	if cfg.Env != telemetry.EnvProd {
+		t.Fatalf("Env = %q, want %q", cfg.Env, telemetry.EnvProd)
+	}
+}
+
+func TestValidate_AdminToken(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		token   string
+		wantErr error
+	}{
+		{name: "dev without token", env: telemetry.EnvDev, wantErr: nil},
+		{name: "test without token", env: telemetry.EnvTest, wantErr: nil},
+		{name: "staging without token", env: telemetry.EnvStage, wantErr: ErrAdminTokenRequired},
+		{name: "prod without token", env: telemetry.EnvProd, wantErr: ErrAdminTokenRequired},
+		{name: "staging with token", env: telemetry.EnvStage, token: "s", wantErr: nil},
+		{name: "prod with token", env: telemetry.EnvProd, token: "s", wantErr: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := NodeConfig{Env: tt.env, AdminToken: tt.token}
+			if err := cfg.Validate(); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Validate() = %v, want %v", err, tt.wantErr)
+			}
+		})
 	}
 }

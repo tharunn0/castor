@@ -373,3 +373,20 @@ func TestStore_MultipartQueries(t *testing.T) {
 		t.Fatalf("list parts mismatch: %v", parts)
 	}
 }
+
+func TestStore_Size(t *testing.T) {
+	s, err := Open(t.TempDir(), false)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	lsm, vlog := s.Size()
+	wantLSM, wantVlog := s.DB().Size()
+	if lsm != wantLSM || vlog != wantVlog {
+		t.Fatalf("Size() = %d/%d, want %d/%d", lsm, vlog, wantLSM, wantVlog)
+	}
+	if lsm < 0 || vlog < 0 {
+		t.Fatalf("Size() = %d/%d, want non-negative", lsm, vlog)
+	}
+}

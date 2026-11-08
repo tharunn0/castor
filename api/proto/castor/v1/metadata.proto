@@ -207,6 +207,9 @@ message HeartbeatRequest {
   int64 total_bytes = 3;
   int64 free_bytes = 4;
   google.protobuf.Timestamp timestamp = 5;
+  int64 chunk_count = 6;
+  int32 staging_files = 7;
+  string zone = 8;
 }
 
 message HeartbeatResponse {
