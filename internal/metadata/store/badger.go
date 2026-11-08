@@ -57,6 +57,11 @@ func (s *Store) DB() *badger.DB {
 	return s.db
 }
 
+// Size reports Badger's on-disk LSM and value-log sizes.
+func (s *Store) Size() (lsm, vlog int64) {
+	return s.db.Size()
+}
+
 func (s *Store) Backup(w io.Writer) error {
 	_, err := s.db.Backup(w, 0)
 	return err

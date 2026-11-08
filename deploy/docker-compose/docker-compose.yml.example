@@ -17,6 +17,7 @@ services:
       - RAFT_BOOTSTRAP=true
       - RAFT_PEERS=${RAFT_PEERS:-metadata-1=metadata-1:9091,metadata-2=metadata-2:9091,metadata-3=metadata-3:9091}
       - RAFT_LOG_OUTPUT=discard
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -50,6 +51,7 @@ services:
       - RAFT_BOOTSTRAP=false
       - RAFT_PEERS=${RAFT_PEERS:-metadata-1=metadata-1:9091,metadata-2=metadata-2:9091,metadata-3=metadata-3:9091}
       - RAFT_LOG_OUTPUT=discard
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}
@@ -83,6 +85,7 @@ services:
       - RAFT_BOOTSTRAP=false
       - RAFT_PEERS=${RAFT_PEERS:-metadata-1=metadata-1:9091,metadata-2=metadata-2:9091,metadata-3=metadata-3:9091}
       - RAFT_LOG_OUTPUT=discard
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - APP_ENV=${APP_ENV:-dev}
       - TRACE_OTLP_ENABLED=${TRACE_OTLP_ENABLED:-true}
       - TRACE_STDOUT_ENABLED=${TRACE_STDOUT_ENABLED:-false}

@@ -1,13 +1,17 @@
 package config
 
 import (
+	"errors"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
+	"github.com/tharunn0/castor/internal/telemetry"
 )
+
+var ErrAdminTokenRequired = errors.New("ADMIN_TOKEN is required in prod and staging")
 
 // Config holds runtime configuration for the metadata-svc node.
 type Config struct {
@@ -21,6 +25,9 @@ type Config struct {
 	DataDir           string
 	RaftBootstrap     bool
 	Peers             map[string]string // map[nodeID]raftAddr
+	// AdminToken guards /admin/*; empty leaves the endpoints open (dev only).
+	AdminToken string
+	Env        string
 
 	RaftLogOutput io.Writer
 }
@@ -74,7 +81,19 @@ func Load() Config {
 		RaftBootstrap:     bootstrap,
 		Peers:             peers,
 		RaftLogOutput:     raftLogOutput,
+		AdminToken:        os.Getenv("ADMIN_TOKEN"),
+		Env:               telemetry.GetEnv(),
 	}
+}
+
+func (c Config) Validate() error {
+	if c.Env != telemetry.EnvProd && c.Env != telemetry.EnvStage {
+		return nil
+	}
+	if c.AdminToken == "" {
+		return ErrAdminTokenRequired
+	}
+	return nil
 }
 
 func getEnv(key, fallback string) string {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	castorv1 "github.com/tharunn0/castor/api/gen/go/castor/v1"
+	"github.com/tharunn0/castor/internal/metadata/admin"
 	"github.com/tharunn0/castor/internal/metadata/config"
 	"github.com/tharunn0/castor/internal/metadata/consensus"
 	"github.com/tharunn0/castor/internal/metadata/registry"
@@ -46,6 +47,10 @@ func run() error {
 
 	logger := tel.Logger
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", "error", err)
+		return err
+	}
 
 	metaMetrics := metatelemetry.NewMetadataMetrics(cfg.NodeID, tel.Metrics)
 
@@ -59,6 +64,7 @@ func run() error {
 		"metrics_addr", cfg.MetricsAddr,
 		"data_dir", cfg.DataDir,
 		"bootstrap", cfg.RaftBootstrap,
+		"admin_token_set", cfg.AdminToken != "",
 	)
 
 	badgerDir := filepath.Join(cfg.DataDir, "badger")
@@ -136,6 +142,7 @@ func run() error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	admin.New(raftNode, dbStore, cfg.AdminToken, admin.WithLogger(logger)).Register(metricsMux)
 
 	metricsServer := &http.Server{
 		Addr:    cfg.MetricsAddr,

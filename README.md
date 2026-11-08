@@ -214,6 +214,13 @@ With `APP_ENV=prod` or `staging`, auth-svc refuses to start without `AUTH_INTERN
 | `RAFT_PEERS` | Comma-separated map of Raft peers (`id=host:port`) | `""` |
 | `RAFT_BOOTSTRAP` | Initial cluster bootstrap trigger | `false` |
 | `DATA_DIR` | Local disk root for Raft WAL and BadgerDB | `/data` |
+| `ADMIN_TOKEN` | Token required in the `X-Castor-Admin-Token` header for `/admin/*`; empty leaves them open. Required when `APP_ENV` is `prod` or `staging` | `""` |
+
+Internal admin endpoints, served on `METRICS_ADDR` (`:9096`) next to `/metrics` and `/healthz`:
+
+| Endpoint | Description |
+|:---|:---|
+| `GET /admin/raft/status` | This node's Raft view: role, term, leader, commit/applied/log/snapshot indexes, `last_contact_ms` (`0` on the leader, `-1` if never contacted), `last_leader_change_at`, BadgerDB `lsm_bytes`/`vlog_bytes`, and the configured peers. Works on every node |
 
 ### `data-svc`
 | Variable | Description | Default |
