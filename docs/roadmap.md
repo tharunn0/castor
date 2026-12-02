@@ -1,4 +1,4 @@
-# Castor: 4-Week Plan
+# Castor: Roadmap
 
 ## Topology
 
@@ -73,24 +73,20 @@
 
 ---
 
-## Week 4: Kubernetes and Chaos Testing
+## Week 4: GKE Deployment and Verification
 
 *No new features; deploy and verify only.*
 
-- [ ] **Cluster:** GKE Standard, zonal, storage pool 3 × n2d-standard-2 + local SSD, general pool 1 × n2d-standard-4, loadgen VM (12 vCPU quota), one zone, Dataplane V2 (staging, `APP_ENV=staging`)
-- [ ] **Manifests** (kustomize: `deploy/k8s/base` + `overlays/gke-staging`):
-  - `gateway-svc`: Deployment ×2, TLS terminated in the pod, L4 LoadBalancer `:443` → `:9000` (`:9001` stays internal)
-  - `auth-svc`: Deployment, GCE Ingress (`/api/v1/*` only) with a Google-managed certificate; in-cluster Postgres StatefulSet on a persistent disk
-  - `metadata-svc`: StatefulSet ×3, headless Service, local-SSD PVs (local static provisioner), `RAFT_ADVERTISE_ADDR` per pod
-  - `data-svc`: StatefulSet ×3, headless Service, local-SSD PVs
-  - ConfigMaps, Secrets, `/healthz` probes, PDBs, NetworkPolicy
-- [ ] **Chaos:**
-  - **Node loss:** kill `data-svc` mid-write; W=2 holds, healer restores R=3
-  - **Leader crash:** kill metadata leader; re-election <500ms, gateway rides it out (503 `SlowDown` only past `METADATA_LEADER_WAIT`), no data loss
-  - **Bit-rot:** corrupt a chunk; mismatch detected, replica serves (read-repair rewrite still open)
-- [ ] **External check:** benchmark public S3 via AWS CLI; register a user and create keys via the auth API
+- [ ] **Cluster:** GKE Standard (single zone, `3 × n2-standard-4`, `APP_ENV=staging`) + external managed PostgreSQL
+- [ ] **Manifests** (`deploy/k8s/`):
+  - `metadata` & `data`: 3-replica `StatefulSet`s (`1`/node, `pd-ssd` PVCs, headless DNS, PDB `minAvailable: 2`)
+  - `gateway-svc`: 2-replica `Deployment`, TLS on `:9000`, L4 NLB `LoadBalancer` (`:443 → 9000`)
+  - `auth-svc`: `Deployment` + `auth-schema` `Job` + GCE `Ingress` (`/api/v1/*`, Google-managed cert)
+  - `otel-collector`: `DaemonSet` (`1`/node, OTLP `:4317`) → Grafana Cloud
+- [ ] **Fault checks:** pod deletion on `data-svc` (W=2 holds, healer restores R=3) and `metadata-svc` leader (Raft re-election, S3 stays available)
+- [ ] **External check:** public S3 CRUD via AWS CLI using keys issued by `auth-svc`
 
-**M4:** Castor on Kubernetes, reachable via S3 and the auth API, chaos-tested.
+**M4:** Castor on GKE Standard, reachable via public S3 and auth APIs, fault-verified.
 
 ---
 
@@ -101,4 +97,4 @@
 | 1 | Storage, consensus, gateway | 3 core services, CLI CRUD |
 | 2 | Auth, Docker, admin API | SigV4, Range/List, Compose |
 | 3 | Multipart, dedup, healing, UI | GC, healer, read-repair, dashboard |
-| 4 | Kubernetes, chaos | Manifests, 3 chaos tests |
+| 4 | GKE deployment, fault checks | `deploy/k8s/` manifests, smoke & failover checks |
